@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Black Hole</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=IBM+Plex+Mono:wght@400&display=swap">
+<style>
+[hidden] { display: none !important; }
+/* Layout: full-bleed ray-traced sky with the black hole centred; one compact control card bottom-left (full width on phones). Single dark look by choice. */
+:root {
+  --void: #000000;
+  --ink: #f4efe8;
+  --ink-dim: rgba(244, 239, 232, .58);
+  --card: rgba(18, 14, 12, .72);
+  --edge: rgba(244, 239, 232, .14);
+  --accent: #ffb36b;
+  --font-display: "Chakra Petch", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-data: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body { background: var(--void); color: var(--ink); font-family: var(--font-display); overflow: hidden; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+canvas:active { cursor: grabbing; }
+canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.menu-btn {
+  position: fixed; left: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer;
+  background: var(--card); border: 1px solid var(--edge); border-radius: 12px; color: var(--ink);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+}
+.menu-btn:hover { border-color: var(--ink-dim); }
+.menu-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.menu-btn .bars { position: relative; width: 18px; height: 12px; }
+.menu-btn .bars span {
+  position: absolute; left: 0; width: 100%; height: 2px; border-radius: 2px; background: currentColor;
+  transition: transform .2s ease, opacity .2s ease, top .2s ease;
+}
+.menu-btn .bars span:nth-child(1) { top: 0; }
+.menu-btn .bars span:nth-child(2) { top: 5px; }
+.menu-btn .bars span:nth-child(3) { top: 10px; }
+.menu-btn[aria-expanded="true"] .bars span:nth-child(1) { top: 5px; transform: rotate(45deg); }
+.menu-btn[aria-expanded="true"] .bars span:nth-child(2) { opacity: 0; }
+.menu-btn[aria-expanded="true"] .bars span:nth-child(3) { top: 5px; transform: rotate(-45deg); }
+@media (prefers-reduced-motion: reduce) { .menu-btn .bars span { transition: none; } }
+
+.panel {
+  box-sizing: border-box;
+  position: fixed; left: 16px; bottom: calc(16px + 44px + 8px + env(safe-area-inset-bottom, 0px));
+  max-height: calc(100% - 100px); overflow-y: auto;
+  width: min(300px, calc(100% - 32px));
+  display: grid; gap: 10px; padding: 14px;
+  background: var(--card); border: 1px solid var(--edge); border-radius: 12px;
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+}
+.panel h1 { margin: 0; font-size: .95rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.field { display: grid; gap: 4px; }
+.field-label, .row label { font-family: var(--font-data); font-size: .68rem; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-dim); }
+.row { display: grid; grid-template-columns: 82px 1fr 48px; align-items: center; gap: 8px; }
+.row input[type="range"] { width: 100%; accent-color: var(--accent); min-width: 0; }
+.row output { font-family: var(--font-data); font-size: .72rem; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
+.panel input:focus-visible, .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 2px; border: 1px solid var(--edge); border-radius: 8px; background: rgba(255, 255, 255, .04); }
+.seg button {
+  font: 500 .8rem/1 var(--font-display); color: var(--ink-dim);
+  background: transparent; border: 0; border-radius: 6px; padding: 7px 8px; cursor: pointer;
+}
+.seg button:hover { color: var(--ink); }
+.seg button[aria-pressed="true"] { color: var(--void); background: var(--accent); }
+.note { margin: 0; font-family: var(--font-data); font-size: .66rem; line-height: 1.5; color: var(--ink-dim); }
+
+@media (max-width: 480px) {
+  .panel { width: calc(100% - 32px); gap: 8px; padding: 12px; }
+}
+
+.hint {
+  position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  margin: 0; max-width: calc(100% - 92px); text-align: right;
+  font-family: var(--font-data); font-size: .7rem; letter-spacing: .04em; color: var(--ink-dim);
+  pointer-events: none; transition: opacity .6s ease;
+}
+.hint.gone { opacity: 0; }
+
+.nogl {
+  position: fixed; inset: 0; display: grid; place-items: center; padding: 16px;
+  text-align: center; color: var(--ink-dim); font-size: .95rem;
+}
+</style>
+</head>
+<body>
+
+<canvas id="c" tabindex="0" aria-label="A black hole bending the starlight behind it, with a glowing disk of gas. Drag or use the arrow keys to orbit; scroll, pinch or plus and minus to zoom."></canvas>
+
+<button class="menu-btn" id="menu" type="button" aria-label="Settings" aria-expanded="false" aria-controls="panel">
+  <span class="bars" aria-hidden="true"><span></span><span></span><span></span></span>
+</button>
+
+<form class="panel" id="panel" autocomplete="off" hidden>
+  <h1>Black Hole</h1>
+  <div class="field">
+    <span class="field-label" id="disk-label">Gas disk</span>
+    <div class="seg" role="group" aria-labelledby="disk-label">
+      <button type="button" id="disk-on" data-disk="1" aria-pressed="true">On</button>
+      <button type="button" id="disk-off" data-disk="0" aria-pressed="false">Off</button>
+    </div>
+  </div>
+  <div class="field">
+    <span class="field-label" id="dop-label">Doppler beaming</span>
+    <div class="seg" role="group" aria-labelledby="dop-label">
+      <button type="button" id="dop-on" data-dop="1" aria-pressed="true">On</button>
+      <button type="button" id="dop-off" data-dop="0" aria-pressed="false">Off</button>
+    </div>
+  </div>
+  <div class="field">
+    <span class="field-label" id="q-label">Quality</span>
+    <div class="seg" role="group" aria-labelledby="q-label">
+      <button type="button" id="q-fast" data-q="fast" aria-pressed="false">Fast</button>
+      <button type="button" id="q-bal" data-q="balanced" aria-pressed="true">Balanced</button>
+      <button type="button" id="q-sharp" data-q="sharp" aria-pressed="false">Sharp</button>
+    </div>
+  </div>
+  <div class="row"><label for="dist">Distance</label><input id="dist" type="range" min="6" max="60" step="0.5" value="22"><output for="dist" id="dist-v">22 rs</output></div>
+  <div class="row"><label for="speed">Gas speed</label><input id="speed" type="range" min="0" max="4" step="0.1" value="1"><output for="speed" id="speed-v">1.0×</output></div>
+  <div class="row"><label for="glow">Glow</label><input id="glow" type="range" min="0" max="2" step="0.05" value="0.8"><output for="glow" id="glow-v">0.80</output></div>
+  <div class="row"><label for="expo">Exposure</label><input id="expo" type="range" min="0.3" max="3" step="0.05" value="1.1"><output for="expo" id="expo-v">1.10</output></div>
+  <p class="note">rs = Schwarzschild radius. The disk runs from 3 rs (innermost stable orbit, gas at 0.5c) to 14 rs.</p>
+</form>
+
+<p class="hint" id="hint">Drag to orbit · scroll or pinch to zoom</p>
+
+<div class="nogl" id="nogl" hidden>This page needs WebGL. Turn on hardware acceleration in your browser, then reload.</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const canvas = document.getElementById('c');
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+} catch (err) {
+  document.getElementById('nogl').hidden = false;
+  throw err;
+}
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+// Every light ray is traced backwards from the camera through curved space in the fragment shader.
+// Units: Schwarzschild radius rs = 1. The path follows x'' = -1.5 h^2 x / r^5 (h = |x × x'|, conserved),
+// which reproduces the Schwarzschild photon orbit equation u'' + u = 1.5 u^2.
+const vert = `
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
+`;
+const frag = `
+precision highp float;
+varying vec2 vUv;
+uniform vec3 uCamPos, uRight, uUp, uFwd;
+uniform float uTanHalf, uAspect, uTime, uDisk, uDoppler, uStepK, uEscape2;
+uniform int uMaxSteps;
+uniform samplerCube uSky;
+
+const float R_IN = 3.0;      // innermost stable circular orbit
+const float R_OUT = 14.0;
+const float T_PEAK = 14000.0; // hottest ring of the disk, in kelvin
+const float SKY_GAIN = 2.0;   // the Milky Way photo is dim once decoded to linear light
+
+float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float vnoise(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash13(i), hash13(i + vec3(1,0,0)), f.x), mix(hash13(i + vec3(0,1,0)), hash13(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash13(i + vec3(0,0,1)), hash13(i + vec3(1,0,1)), f.x), mix(hash13(i + vec3(0,1,1)), hash13(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+float fbm(vec3 p) {
+  float a = 0.5, s = 0.0;
+  for (int i = 0; i < 5; i++) { s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+  return s;
+}
+
+// Planck radiance at three wavelengths (nm), scaled so the brightest channel is 1: the colour of a blackbody.
+vec3 planckRGB(float T) {
+  vec3 lam = vec3(610.0, 550.0, 465.0);
+  vec3 x = min(1.4388e7 / (lam * T), vec3(80.0));
+  vec3 I = 1.0 / (pow(lam / 550.0, vec3(5.0)) * (exp(x) - 1.0));
+  return I / max(max(I.r, I.g), I.b);
+}
+
+// World direction to cube-map lookup. Image cube maps follow the left-handed cube-map convention, so three.js
+// flips x for them in its own background shader (flipEnvMap = -1); do the same, or the sky shows mirrored.
+vec3 cubeDir(vec3 d) { return vec3(-d.x, d.y, d.z); }
+
+// Emission and opacity of the gas where a ray crosses the disk plane (y = 0).
+vec4 diskSample(vec3 pc, vec3 v) {
+  float r = length(pc.xz);
+  if (r < R_IN || r > R_OUT) return vec4(0.0);
+  float phi = atan(pc.z, pc.x);
+  float ps = phi - 0.7071 * pow(r, -1.5) * uTime;  // Keplerian angular speed, so the inner gas laps the outer
+  float gas = fbm(vec3(r * 1.6, cos(ps) * 4.0, sin(ps) * 4.0));
+  float dens = smoothstep(0.30, 0.85, gas) * 0.85 + 0.15;
+  float edge = smoothstep(R_IN, R_IN + 0.5, r) * (1.0 - smoothstep(R_OUT - 5.0, R_OUT, r));
+  float a = clamp(dens * edge, 0.0, 1.0) * 0.92;
+  // Thin-disk temperature profile; 2.05 puts its peak at T_PEAK.
+  float T = T_PEAK * 2.05 * pow(r / R_IN, -0.75) * pow(max(1.0 - sqrt(R_IN / r), 0.0), 0.25);
+  float beta = sqrt(0.5 / (r - 1.0));             // orbital speed seen by a static observer: 0.5c at r = 3
+  vec3 vel = vec3(-pc.z, 0.0, pc.x) / r;
+  float cosT = dot(vel, -normalize(v));
+  float gamma = inversesqrt(1.0 - beta * beta);
+  // Gravitational redshift times special-relativistic Doppler shift (approximate: ignores frame effects).
+  float g = sqrt(1.0 - 1.0 / r) * mix(1.0, 1.0 / (gamma * (1.0 - beta * cosT)), uDoppler);
+  float lum = pow(T / T_PEAK, 4.0) * pow(g, 4.0) * 2.2;
+  return vec4(planckRGB(T * g) * lum * (0.35 + 0.65 * dens), a);
+}
+
+vec3 accel(vec3 p, float h2) {
+  float r2 = dot(p, p);
+  return -1.5 * h2 * p / (r2 * r2 * sqrt(r2));
+}
+
+void main() {
+  vec2 ndc = vUv * 2.0 - 1.0;
+  vec3 v = normalize(uFwd + uRight * (ndc.x * uAspect * uTanHalf) + uUp * (ndc.y * uTanHalf));
+  vec3 p = uCamPos;
+  vec3 hv = cross(p, v);
+  float h2 = dot(hv, hv);
+  vec3 col = vec3(0.0);
+  float A = 0.0;
+  bool captured = false;
+  for (int i = 0; i < 600; i++) {
+    if (i >= uMaxSteps) break;
+    float r2 = dot(p, p);
+    float r = sqrt(r2);
+    if (r < 1.0) { captured = true; break; }
+    if (r2 > uEscape2 && dot(p, v) > 0.0) break;
+    float dt = clamp(uStepK * r, 0.01, 4.0);
+    vec3 p0 = p;
+    v += accel(p, h2) * (0.5 * dt);   // leapfrog: kick, drift, kick
+    p += v * dt;
+    v += accel(p, h2) * (0.5 * dt);
+    if (uDisk > 0.5 && p0.y * p.y < 0.0 && A < 0.99) {
+      vec4 s = diskSample(mix(p0, p, p0.y / (p0.y - p.y)), v);
+      col += (1.0 - A) * s.a * s.rgb;
+      A += (1.0 - A) * s.a;
+    }
+  }
+  // Sample outside the branch: the mip level needs screen derivatives from every pixel of the quad.
+  vec3 bg = textureCube(uSky, cubeDir(normalize(v))).rgb * SKY_GAIN;
+  if (!captured) col += (1.0 - A) * bg;
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+const uniforms = {
+  uCamPos: { value: new THREE.Vector3() },
+  uRight: { value: new THREE.Vector3() },
+  uUp: { value: new THREE.Vector3() },
+  uFwd: { value: new THREE.Vector3() },
+  uTanHalf: { value: 1 }, uAspect: { value: 1 },
+  uTime: { value: 0 }, uDisk: { value: 1 }, uDoppler: { value: 1 },
+  uStepK: { value: 0.08 }, uEscape2: { value: 1600 }, uMaxSteps: { value: 360 },
+  uSky: { value: null },
+};
+
+// The sky is a real photograph: the three.js example cube map "MilkyWay" (MIT), six 1024 px faces of the
+// Milky Way. Every escaping ray reads it in its bent direction, so the lensing distorts the real starfield.
+const SKY_FACES = ['px', 'nx', 'py', 'ny', 'pz', 'nz'].map((f) => `dark-s_${f}.jpg`);
+uniforms.uSky.value = new THREE.CubeTextureLoader().setPath('textures/').load(SKY_FACES, undefined, undefined,
+  (err) => console.error('Black Hole: textures/dark-s_*.jpg did not load.', err));
+uniforms.uSky.value.colorSpace = THREE.SRGBColorSpace;
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ vertexShader: vert, fragmentShader: frag, uniforms, depthTest: false, depthWrite: false }));
+quad.frustumCulled = false;
+const scene = new THREE.Scene();
+scene.add(quad);
+const screenCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, screenCam));
+const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.8, 0.6, 0.6);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// Pixel ratio, step size (fraction of r per step) and step cap for each quality level.
+const QUALITY = {
+  fast: { pr: () => 0.5, k: 0.12, steps: 220 },
+  balanced: { pr: () => 1, k: 0.08, steps: 360 },
+  sharp: { pr: () => Math.min(window.devicePixelRatio || 1, 2), k: 0.06, steps: 500 },
+};
+const state = { az: 0.6, el: 0.12, dist: 22, speed: 1, quality: 'balanced', gasTime: 0, lastInput: -1e9 };
+const DIST_MIN = 6, DIST_MAX = 60, EL_MAX = 1.45;
+let tanHalf = Math.tan(THREE.MathUtils.degToRad(25));
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  const q = QUALITY[state.quality];
+  const pr = q.pr();
+  renderer.setPixelRatio(pr);
+  renderer.setSize(w, h, false);
+  composer.setPixelRatio(pr);
+  composer.setSize(w, h);
+  const aspect = w / h;
+  // Keep at least ~55 degrees across on portrait phones, so the disk is not cropped.
+  tanHalf = Math.tan(THREE.MathUtils.degToRad(25)) * Math.max(1, 1.1 / aspect);
+  uniforms.uAspect.value = aspect;
+  uniforms.uTanHalf.value = tanHalf;
+  uniforms.uStepK.value = q.k;
+  uniforms.uMaxSteps.value = q.steps;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const fwd = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3();
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+function updateCamera() {
+  const { az, el, dist } = state;
+  const p = uniforms.uCamPos.value.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)).multiplyScalar(dist);
+  fwd.copy(p).negate().normalize();
+  right.crossVectors(fwd, WORLD_UP).normalize();
+  up.crossVectors(right, fwd);
+  uniforms.uFwd.value.copy(fwd);
+  uniforms.uRight.value.copy(right);
+  uniforms.uUp.value.copy(up);
+  const esc = Math.max(dist * 1.2, 40);
+  uniforms.uEscape2.value = esc * esc;
+}
+
+/* ---------- input: drag / arrows to orbit, wheel / pinch / plus-minus to zoom ---------- */
+const hint = document.getElementById('hint');
+const distInput = document.getElementById('dist');
+const distOut = document.getElementById('dist-v');
+function touched() {
+  state.lastInput = performance.now();
+  hint.classList.add('gone');
+}
+function setDist(d) {
+  state.dist = THREE.MathUtils.clamp(d, DIST_MIN, DIST_MAX);
+  distInput.value = String(state.dist);
+  distOut.textContent = `${Math.round(state.dist)} rs`;
+}
+function orbit(dx, dy) {
+  state.az -= dx;
+  state.el = THREE.MathUtils.clamp(state.el + dy, -EL_MAX, EL_MAX);
+}
+
+const pointers = new Map();
+let pinchStart = 0, pinchDist0 = 0;
+const pinchSpan = () => {
+  const [a, b] = [...pointers.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y) || 1;
+};
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) { pinchStart = pinchSpan(); pinchDist0 = state.dist; }
+  touched();
+});
+canvas.addEventListener('pointermove', (e) => {
+  const prev = pointers.get(e.pointerId);
+  if (!prev) return;
+  const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) orbit(dx * 0.005, dy * 0.005);
+  else if (pointers.size === 2) setDist(pinchDist0 * pinchStart / pinchSpan());
+  touched();
+});
+const release = (e) => {
+  pointers.delete(e.pointerId);
+  if (pointers.size === 2) { pinchStart = pinchSpan(); pinchDist0 = state.dist; }
+};
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  setDist(state.dist * Math.exp(e.deltaY * 0.001));
+  touched();
+}, { passive: false });
+canvas.addEventListener('keydown', (e) => {
+  const step = 0.08;
+  const keys = {
+    ArrowLeft: () => orbit(-step, 0), ArrowRight: () => orbit(step, 0),
+    ArrowUp: () => orbit(0, step), ArrowDown: () => orbit(0, -step),
+    '+': () => setDist(state.dist / 1.1), '=': () => setDist(state.dist / 1.1),
+    '-': () => setDist(state.dist * 1.1), '_': () => setDist(state.dist * 1.1),
+  };
+  if (!keys[e.key]) return;
+  e.preventDefault();
+  keys[e.key]();
+  touched();
+});
+
+/* ---------- panel ---------- */
+const menu = document.getElementById('menu');
+const panel = document.getElementById('panel');
+panel.addEventListener('submit', (e) => e.preventDefault());
+menu.addEventListener('click', () => {
+  const open = panel.hidden;
+  panel.hidden = !open;
+  menu.setAttribute('aria-expanded', String(open));
+});
+
+function segGroup(attr, onPick) {
+  const buttons = [...panel.querySelectorAll(`[data-${attr}]`)];
+  for (const b of buttons) {
+    b.addEventListener('click', () => {
+      for (const o of buttons) o.setAttribute('aria-pressed', String(o === b));
+      onPick(b.dataset[attr]);
+    });
+  }
+}
+segGroup('disk', (v) => { uniforms.uDisk.value = Number(v); });
+segGroup('dop', (v) => { uniforms.uDoppler.value = Number(v); });
+segGroup('q', (v) => { state.quality = v; resize(); });
+
+function slider(id, fmt, onChange) {
+  const input = document.getElementById(id);
+  const out = document.getElementById(`${id}-v`);
+  input.addEventListener('input', () => {
+    const v = Number(input.value);
+    out.textContent = fmt(v);
+    onChange(v);
+  });
+}
+distInput.addEventListener('input', () => setDist(Number(distInput.value)));
+slider('speed', (v) => `${v.toFixed(1)}×`, (v) => { state.speed = v; });
+slider('glow', (v) => v.toFixed(2), (v) => { bloom.strength = v; });
+slider('expo', (v) => v.toFixed(2), (v) => { renderer.toneMappingExposure = v; });
+
+/* ---------- loop ---------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.1);
+  last = now;
+  if (!reduceMotion.matches) {
+    state.gasTime += dt * state.speed;
+    // Drift slowly around the hole once the viewer has left it alone for a few seconds.
+    if (now - state.lastInput > 4000) state.az += dt * 0.04;
+  }
+  uniforms.uTime.value = state.gasTime;
+  updateCamera();
+  composer.render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
