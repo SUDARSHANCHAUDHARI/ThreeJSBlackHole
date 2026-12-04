@@ -1,8 +1,51 @@
-// Known-answer check for the ray integrator in index.html (same maths as its GLSL, rs = 1).
+// Known-answer check for the ray integrator in index.html (rs = 1).
+//
+// This check runs a JavaScript copy of the shader's integrator, because GLSL cannot be run here. A
+// copy is only worth anything if it is still a copy, so check 0 reads the shader out of index.html and
+// pins every line the copy mirrors: the acceleration, the capture radius, the escape test, the step
+// rule, the leapfrog order, and the orbital-speed law. Before 2026-12-04 this file never opened
+// index.html at all, so the shader could have changed to anything and these numbers would still have
+// passed.
+//
+// 0. The copy below still matches the shader, expression by expression.
 // 1. Shadow edge: rays with impact parameter b < 3*sqrt(3)/2 = 2.598 fall in, b above escapes.
 // 2. Weak field: deflection at b = 30 is 2/b + 15*pi/(16*b^2) = 0.06994 rad (Schwarzschild, M = 0.5).
 // 3. Orbital speed at the ISCO (r = 3) is 0.5c.
+// 4. The gas angle stays bounded: GAS_WRAP is a whole number of turns at the inner edge, so the
+//    fastest, brightest gas is exactly continuous when uTime wraps.
+//
+// Usage, from checks/: node physics-check.mjs [../index.html]
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const page = process.argv.slice(2).find((a) => !a.startsWith('--')) ?? new URL('../index.html', import.meta.url);
+const src = readFileSync(page, 'utf8');
+
+// 0. The shader lines this file copies. Each must be present verbatim.
+const mirrored = [
+  ['the acceleration', 'return -1.5 * h2 * p / (r2 * r2 * sqrt(r2));'],
+  ['the conserved h2', 'float h2 = dot(hv, hv);'],
+  ['the capture radius', 'if (r < 1.0) { captured = true; break; }'],
+  ['the escape test', 'if (r2 > uEscape2 && dot(p, v) > 0.0) break;'],
+  ['the step rule', 'float dt = clamp(uStepK * r, 0.01, 4.0);'],
+  ['the first leapfrog kick', 'v += accel(p, h2) * (0.5 * dt);'],
+  ['the drift', 'p += v * dt;'],
+  ['the orbital speed law', 'float beta = sqrt(0.5 / (r - 1.0));'],
+];
+for (const [what, line] of mirrored) {
+  assert.ok(src.includes(line), `${what} is not in the shader as this check copies it: ${line}`);
+}
+// Two kicks per step, either side of the drift.
+const kicks = [...src.matchAll(/v \+= accel\(p, h2\) \* \(0\.5 \* dt\);/g)].length;
+assert.equal(kicks, 2, `expected two leapfrog kicks in the shader, found ${kicks}`);
+// R_IN is the ISCO the beta law and the disk both assume.
+const R_IN = Number(src.match(/const float R_IN = ([\d.]+);/)[1]);
+assert.equal(R_IN, 3.0, `R_IN is ${R_IN}; the 0.5c ISCO speed in check 3 assumes 3`);
+console.log(`integrator ok: all ${mirrored.length} mirrored expressions and both kicks still match the shader, R_IN ${R_IN}`);
+
+// The step sizes the page actually uses, rather than a list written here.
+const ks = [...src.matchAll(/k: ([\d.]+), steps: \d+/g)].map((m) => Number(m[1]));
+assert.ok(ks.length >= 3, `expected the quality presets' step sizes in the page, found ${ks.length}`);
 
 function trace(b, stepK, maxSteps = 100000) {
   let p = [-4000, b], v = [1, 0];
@@ -28,15 +71,33 @@ function trace(b, stepK, maxSteps = 100000) {
 }
 
 const bc = (3 * Math.sqrt(3)) / 2;
-for (const k of [0.12, 0.08, 0.06]) {
+for (const k of ks) {
   assert.equal(trace(bc - 0.05, k).captured, true, `k=${k}: b=${(bc - 0.05).toFixed(3)} should fall in`);
   assert.equal(trace(bc + 0.05, k).captured, false, `k=${k}: b=${(bc + 0.05).toFixed(3)} should escape`);
   const b = 30;
   const want = 2 / b + (15 * Math.PI) / (16 * b * b);
   const got = trace(b, k).deflection;
   assert.ok(Math.abs(got - want) / want < 0.02, `k=${k}: deflection ${got} vs ${want}`);
-  console.log(`k=${k}: shadow edge ok around b=${bc.toFixed(3)}; deflection at b=30 ${got.toFixed(5)} rad (expected ${want.toFixed(5)})`);
+  console.log(`k=${k} (from the page): shadow edge ok around b=${bc.toFixed(3)}; deflection at b=30 ${got.toFixed(5)} rad (expected ${want.toFixed(5)})`);
 }
-const betaIsco = Math.sqrt(0.5 / (3 - 1));
+const betaIsco = Math.sqrt(0.5 / (R_IN - 1));
 assert.equal(betaIsco, 0.5);
 console.log('ISCO speed 0.5c ok');
+
+// 4. The gas angle wraps on a whole number of inner-edge turns.
+const kIn = Number(src.match(/const GAS_K_IN = ([\d.]+) \* Math\.pow\(3, -1\.5\);/)[1]);
+const turns = Number(src.match(/const GAS_WRAP = \((\d+) \* 2 \* Math\.PI\) \/ GAS_K_IN;/)[1]);
+assert.ok(src.includes('state.gasTime = (state.gasTime + dt * state.speed) % GAS_WRAP;'), 'gasTime no longer wraps, so the gas angle grows without limit');
+const shaderK = Number(src.match(/float ps = phi - ([\d.]+) \* pow\(r, -1\.5\) \* uTime;/)[1]);
+assert.equal(kIn, shaderK, `GAS_K_IN uses ${kIn} but the shader turns the gas with ${shaderK}`);
+const wrapSeconds = (turns * 2 * Math.PI) / (kIn * Math.pow(R_IN, -1.5));
+// The phase at the inner edge after one wrap must be a whole number of turns, so it is continuous there.
+const phaseTurns = (kIn * Math.pow(R_IN, -1.5) * wrapSeconds) / (2 * Math.PI);
+assert.ok(Math.abs(phaseTurns - Math.round(phaseTurns)) < 1e-9, `the wrap is ${phaseTurns} turns at the inner edge, so the gas would jump there`);
+assert.equal(Math.round(phaseTurns), turns);
+// And it must be small enough that a float32 uniform still resolves the angle finely.
+const step = kIn * Math.pow(R_IN, -1.5) * wrapSeconds * 2 ** -24;   // float32 has 24 bits of mantissa
+assert.ok(step < 1e-3, `at the wrap the angle resolves to only ${step.toExponential(2)} rad; shorten GAS_WRAP`);
+console.log(`gas wrap ok: ${turns} inner-edge turns, ${(wrapSeconds / 3600).toFixed(2)} h, continuous at r=${R_IN}, angle still resolved to ${step.toExponential(2)} rad`);
+
+console.log('blackhole physics-check: all passed');

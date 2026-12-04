@@ -188,7 +188,14 @@ uniform samplerCube uSky;
 const float R_IN = 3.0;      // innermost stable circular orbit
 const float R_OUT = 14.0;
 const float T_PEAK = 14000.0; // hottest ring of the disk, in kelvin
-const float SKY_GAIN = 2.0;   // the Milky Way photo is dim once decoded to linear light
+/* Measured, not guessed. checks/sky-gain-check.mjs decodes the six faces to linear light: their mean
+   luminance runs from 1.4e-4 on the emptiest face to 8.8e-3 on the Milky Way band, and the brightest
+   star is 4.5e-1. At this gain, with exposure 1.1 and ACES, that comes out as 0 for empty sky, 18/255
+   for the band and 204/255 for the brightest stars -- which also clears the bloom threshold of 0.6, so
+   the stars glow. A low mean is simply what a star field is; it does not mean the photo is near-black.
+   Raising the gain would push the stars into clipping without making the empty sky visible, and lensing
+   of an empty background is invisible whatever the gain, because there is nothing there to bend. */
+const float SKY_GAIN = 2.0;
 
 float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float vnoise(vec3 p) {
@@ -308,10 +315,27 @@ composer.addPass(new OutputPass());
 const QUALITY = {
   fast: { pr: () => 0.5, k: 0.12, steps: 220 },
   balanced: { pr: () => 1, k: 0.08, steps: 360 },
-  sharp: { pr: () => Math.min(window.devicePixelRatio || 1, 2), k: 0.06, steps: 500 },
+  /* Sharp supersamples. One ray per pixel is what makes sub-pixel detail near the photon ring sparkle
+     as the camera drifts: the capture test is a step function, so a pixel is either in the shadow or
+     out of it with nothing in between, and no amount of MSAA helps -- the scene is a single full-screen
+     quad, so there are no geometry edges for MSAA to find. (`antialias: false` on the renderer is
+     therefore not the cause, whatever it looks like.) The only cure is more rays, and raising the pixel
+     ratio is the cheapest way to get them. On a plain 1x display sharp used to do nothing at all; it
+     now renders at 1.5x and scales down, which is 2.25x the rays. Left off balanced on purpose: this is
+     a 360-step ray marcher and the cost is the square of the ratio. */
+  sharp: { pr: () => Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2), k: 0.06, steps: 500 },
 };
 const state = { az: 0.6, el: 0.12, dist: 22, speed: 1, quality: 'balanced', gasTime: 0, lastInput: -1e9 };
 const DIST_MIN = 6, DIST_MAX = 60, EL_MAX = 1.45;
+/* The shader turns the gas with `phi - 0.7071 * pow(r, -1.5) * uTime`, so uTime grew for as long as
+   the page stayed open. In a float32 uniform that product loses its low bits as uTime gets large --
+   around 1e6 the step in the angle is already 0.06 rad -- and the disk starts to shimmer. So gasTime
+   wraps. The wrap is a whole number of turns at the inner edge, r = R_IN = 3, where the gas is fastest
+   and brightest: 2*pi / (0.7071 * 3^-1.5) seconds per turn, 216 of them, about 2.8 hours. The inner
+   edge is therefore exactly continuous across the wrap; the slower outer gas shifts once, in one frame,
+   after 2.8 hours of watching. Keep these three numbers equal to the shader's. */
+const GAS_K_IN = 0.7071 * Math.pow(3, -1.5);
+const GAS_WRAP = (216 * 2 * Math.PI) / GAS_K_IN;
 let tanHalf = Math.tan(THREE.MathUtils.degToRad(25));
 
 function resize() {
@@ -455,7 +479,7 @@ function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   if (!reduceMotion.matches) {
-    state.gasTime += dt * state.speed;
+    state.gasTime = (state.gasTime + dt * state.speed) % GAS_WRAP;
     // Drift slowly around the hole once the viewer has left it alone for a few seconds.
     if (now - state.lastInput > 4000) state.az += dt * 0.04;
   }
