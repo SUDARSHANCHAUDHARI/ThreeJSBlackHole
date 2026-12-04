@@ -25,7 +25,9 @@ const src = readFileSync(page, 'utf8');
 const mirrored = [
   ['the acceleration', 'return -1.5 * h2 * p / (r2 * r2 * sqrt(r2));'],
   ['the conserved h2', 'float h2 = dot(hv, hv);'],
-  ['the capture radius', 'if (r < 1.0) { captured = true; break; }'],
+  // The trace loop became a function so the per-pixel sky probe can reuse it, so capture now returns
+  // rather than setting a flag. The radius and the direction it carries out are what this copy mirrors.
+  ['the capture radius', 'if (r < 1.0) { vOut = v; return true; }'],
   ['the escape test', 'if (r2 > uEscape2 && dot(p, v) > 0.0) break;'],
   ['the step rule', 'float dt = clamp(uStepK * r, 0.01, 4.0);'],
   ['the first leapfrog kick', 'v += accel(p, h2) * (0.5 * dt);'],

@@ -181,7 +181,8 @@ const frag = `
 precision highp float;
 varying vec2 vUv;
 uniform vec3 uCamPos, uRight, uUp, uFwd;
-uniform float uTanHalf, uAspect, uTime, uDisk, uDoppler, uStepK, uEscape2;
+uniform float uTanHalf, uAspect, uTime, uDisk, uDoppler, uStepK, uEscape2, uProbe;
+uniform vec2 uRes;
 uniform int uMaxSteps;
 uniform samplerCube uSky;
 
@@ -249,35 +250,86 @@ vec3 accel(vec3 p, float h2) {
   return -1.5 * h2 * p / (r2 * r2 * sqrt(r2));
 }
 
-void main() {
-  vec2 ndc = vUv * 2.0 - 1.0;
-  vec3 v = normalize(uFwd + uRight * (ndc.x * uAspect * uTanHalf) + uUp * (ndc.y * uTanHalf));
+/* One ray. Returns true if it fell in; vOut is the direction it left with, and col and A accumulate the
+   disk it crossed. wantDisk is false for the two probe rays below, which only need an escape direction,
+   so they skip the fbm and blackbody work -- the expensive part of a trace -- and pay only the
+   integrator. */
+bool trace(vec3 v, bool wantDisk, out vec3 vOut, inout vec3 col, inout float A) {
   vec3 p = uCamPos;
   vec3 hv = cross(p, v);
   float h2 = dot(hv, hv);
-  vec3 col = vec3(0.0);
-  float A = 0.0;
-  bool captured = false;
   for (int i = 0; i < 600; i++) {
     if (i >= uMaxSteps) break;
     float r2 = dot(p, p);
     float r = sqrt(r2);
-    if (r < 1.0) { captured = true; break; }
+    if (r < 1.0) { vOut = v; return true; }
     if (r2 > uEscape2 && dot(p, v) > 0.0) break;
     float dt = clamp(uStepK * r, 0.01, 4.0);
     vec3 p0 = p;
     v += accel(p, h2) * (0.5 * dt);   // leapfrog: kick, drift, kick
     p += v * dt;
     v += accel(p, h2) * (0.5 * dt);
-    if (uDisk > 0.5 && p0.y * p.y < 0.0 && A < 0.99) {
+    if (wantDisk && uDisk > 0.5 && p0.y * p.y < 0.0 && A < 0.99) {
       vec4 s = diskSample(mix(p0, p, p0.y / (p0.y - p.y)), v);
       col += (1.0 - A) * s.a * s.rgb;
       A += (1.0 - A) * s.a;
     }
   }
-  // Sample outside the branch: the mip level needs screen derivatives from every pixel of the quad.
-  vec3 bg = textureCube(uSky, cubeDir(normalize(v))).rgb * SKY_GAIN;
-  if (!captured) col += (1.0 - A) * bg;
+  vOut = v;
+  return false;
+}
+
+vec3 rayFor(vec2 ndc) {
+  return normalize(uFwd + uRight * (ndc.x * uAspect * uTanHalf) + uUp * (ndc.y * uTanHalf));
+}
+
+void main() {
+  vec2 ndc = vUv * 2.0 - 1.0;
+  vec3 col = vec3(0.0);
+  float A = 0.0;
+  vec3 vEsc;
+  bool captured = trace(rayFor(ndc), true, vEsc, col, A);
+  vec3 dir = cubeDir(normalize(vEsc));
+
+  /* Picking the sky's mip level is the whole difficulty at the shadow edge.
+     Letting textureCube work it out from screen derivatives does not survive there. A captured ray
+     leaves the loop carrying its plunging direction, which is meaningless as a sky direction, so a
+     2x2 quad straddling the edge mixes real escape directions with that -- fwidth explodes and the
+     cube map resolves to its top mip, grey. Worse, the decision is per quad, so as the camera drifts
+     the grey snaps on and off in 2x2 blocks: the crawling rim.
+     There is no continuous fix. The escape-direction field has an essential singularity at the edge,
+     where rays wind arbitrarily many times before escaping, so no derivative of it is continuous
+     across the boundary. The grey itself is honest -- a pixel there really does average a wide swathe
+     of sky. Only the per-quad quantisation is an artifact.
+     So measure the magnification per pixel instead: trace one extra ray a pixel to the right and one
+     a pixel up, and hand their differences to textureCubeGradEXT as an explicit gradient. r170 maps
+     that to GLSL ES 3.00's textureGrad -- it compiles every ShaderMaterial as "#version 300 es" and
+     defines textureCubeGradEXT for exactly this, so no extension is needed. An explicit gradient also
+     needs no derivatives, which is why this can sit inside "if (!captured)" where the old sample could
+     not. The rim becomes pixel-accurate and stops snapping, with no tunable anywhere.
+     If a probe ray is itself captured, that axis has no finite derivative, and a gradient of 2.0 is
+     the honest answer rather than a chosen one: directions are unit vectors, so a step of 2 spans the
+     whole cube and asks for the top mip. That pixel goes grey, which is correct -- its neighbour fell
+     in -- but only that pixel, not its quad.
+     The two extra rays are roughly 3x the integrator, so this rides the "sharp" preset, the same place
+     and for the same reason as the supersampling: "balanced" deliberately buys fewer rays. uProbe is a
+     uniform, so the branch below is uniform across the quad and the textureCube fallback still has the
+     whole quad to take derivatives from. */
+  vec3 sky;
+  if (uProbe > 0.5) {
+    vec3 dx = vec3(2.0), dy = vec3(2.0);
+    if (!captured) {
+      vec2 px = 2.0 / uRes;            // one device pixel, in NDC
+      vec3 vx, vy, junkCol = vec3(0.0);
+      float junkA = 0.0;
+      if (!trace(rayFor(ndc + vec2(px.x, 0.0)), false, vx, junkCol, junkA)) dx = cubeDir(normalize(vx)) - dir;
+      if (!trace(rayFor(ndc + vec2(0.0, px.y)), false, vy, junkCol, junkA)) dy = cubeDir(normalize(vy)) - dir;
+    }
+    sky = textureCubeGradEXT(uSky, dir, dx, dy).rgb;
+  } else {
+    sky = textureCube(uSky, dir).rgb;
+  }
+  if (!captured) col += (1.0 - A) * sky * SKY_GAIN;
   gl_FragColor = vec4(col, 1.0);
 }
 `;
@@ -290,6 +342,9 @@ const uniforms = {
   uTanHalf: { value: 1 }, uAspect: { value: 1 },
   uTime: { value: 0 }, uDisk: { value: 1 }, uDoppler: { value: 1 },
   uStepK: { value: 0.08 }, uEscape2: { value: 1600 }, uMaxSteps: { value: 360 },
+  // uProbe turns on the two extra rays that measure the sky's mip level per pixel; uRes is the drawing
+  // buffer in device pixels, which is how far to offset them.
+  uProbe: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) },
   uSky: { value: null },
 };
 
@@ -313,8 +368,8 @@ composer.addPass(new OutputPass());
 
 // Pixel ratio, step size (fraction of r per step) and step cap for each quality level.
 const QUALITY = {
-  fast: { pr: () => 0.5, k: 0.12, steps: 220 },
-  balanced: { pr: () => 1, k: 0.08, steps: 360 },
+  fast: { pr: () => 0.5, k: 0.12, steps: 220, probe: 0 },
+  balanced: { pr: () => 1, k: 0.08, steps: 360, probe: 0 },
   /* Sharp supersamples. One ray per pixel is what makes sub-pixel detail near the photon ring sparkle
      as the camera drifts: the capture test is a step function, so a pixel is either in the shadow or
      out of it with nothing in between, and no amount of MSAA helps -- the scene is a single full-screen
@@ -322,8 +377,12 @@ const QUALITY = {
      therefore not the cause, whatever it looks like.) The only cure is more rays, and raising the pixel
      ratio is the cheapest way to get them. On a plain 1x display sharp used to do nothing at all; it
      now renders at 1.5x and scales down, which is 2.25x the rays. Left off balanced on purpose: this is
-     a 360-step ray marcher and the cost is the square of the ratio. */
-  sharp: { pr: () => Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2), k: 0.06, steps: 500 },
+     a 360-step ray marcher and the cost is the square of the ratio.
+     `probe: 1` also turns on the two extra rays per pixel that measure the sky's mip level directly,
+     which is what stops the grey rim at the shadow edge snapping about in 2x2 blocks. Same reasoning as
+     the pixel ratio: it buys more rays (about 3x the integrator, though the probes skip the disk), so
+     it belongs here and not on balanced. The shader explains the mechanism. */
+  sharp: { pr: () => Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2), k: 0.06, steps: 500, probe: 1 },
 };
 const state = { az: 0.6, el: 0.12, dist: 22, speed: 1, quality: 'balanced', gasTime: 0, lastInput: -1e9 };
 const DIST_MIN = 6, DIST_MAX = 60, EL_MAX = 1.45;
@@ -353,6 +412,9 @@ function resize() {
   uniforms.uTanHalf.value = tanHalf;
   uniforms.uStepK.value = q.k;
   uniforms.uMaxSteps.value = q.steps;
+  uniforms.uProbe.value = q.probe;
+  // Device pixels, not CSS pixels: the probe rays step one pixel of the buffer being drawn.
+  uniforms.uRes.value.set(Math.max(1, Math.round(w * pr)), Math.max(1, Math.round(h * pr)));
 }
 window.addEventListener('resize', resize);
 resize();
