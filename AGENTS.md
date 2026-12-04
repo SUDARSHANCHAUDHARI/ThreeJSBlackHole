@@ -60,7 +60,7 @@ It proves the GLSL is valid and links. It does not prove the page draws correctl
 
 `sky-gain-check.mjs` needs macOS `/usr/bin/sips` to turn the JPEGs into BMPs it can parse; there is no JPEG decoder in this repo.
 
-A shader **compile** error now does show up, in `shader-check.mjs`. A WebGL error, a wrong uniform, or a shader that compiles and draws the wrong thing still does not: those only appear in the browser, so serve the folder (`python3 -m http.server`) and ask the owner to confirm the render. Do not use browser automation, screenshots, recordings or traces unless the project owner explicitly authorizes that exact action in the current request.
+A shader **compile** error now does show up, in `shader-check.mjs`. A WebGL error, a wrong uniform, or a shader that compiles and draws the wrong thing still does not: those only appear in the browser, so serve the folder (`python3 -m http.server -b 127.0.0.1`) and ask the owner to confirm the render. The bind address is not optional: `http.server` listens on every interface by default and serves dot-directories, so without it anyone on the same network can read the whole repository folder, generated local state and caches included. Do not use browser automation, screenshots, recordings or traces unless the project owner explicitly authorizes that exact action in the current request.
 
 ## Repository safety
 
