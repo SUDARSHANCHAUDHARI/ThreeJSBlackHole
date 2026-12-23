@@ -181,7 +181,7 @@ const frag = `
 precision highp float;
 varying vec2 vUv;
 uniform vec3 uCamPos, uRight, uUp, uFwd;
-uniform float uTanHalf, uAspect, uTime, uDisk, uDoppler, uStepK, uEscape2, uProbe;
+uniform float uTanHalf, uAspect, uTime, uDisk, uDoppler, uStepK, uEscape2, uProbe, uEdgeAA;
 uniform vec2 uRes;
 uniform int uMaxSteps;
 uniform samplerCube uSky;
@@ -330,6 +330,44 @@ void main() {
     sky = textureCube(uSky, dir).rgb;
   }
   if (!captured) col += (1.0 - A) * sky * SKY_GAIN;
+
+  /* Antialias the shadow edge and the photon ring, and only there. A ray is captured or not by its
+     impact parameter alone, so the edge is known before looking at any neighbour: for this ray equation,
+     from a camera at distance d, the boundary is b = 1 / sqrt(4/27 + 1/d^3). Pixels from 1.5 pixels
+     inside it to 6 pixels outside it (the photon ring) are replaced by four sub-pixel rays. Everything above stays as it was, so the sky's screen derivatives are still taken in
+     uniform control flow; the four samples here use explicit gradients, taken between each other. */
+  if (uEdgeAA > 0.5) {
+    vec3 rd = rayFor(ndc);
+    float d = length(uCamPos);
+    float pxB = d * 2.0 * uTanHalf / uRes.y;    // one device pixel, in units of impact parameter
+    float off = length(cross(uCamPos, rd)) - inversesqrt(4.0 / 27.0 + 1.0 / (d * d * d));
+    if (dot(uCamPos, rd) < 0.0 && off > -1.5 * pxB && off < 6.0 * pxB) {
+      vec2 px = 2.0 / uRes;
+      vec3 sDir[4];
+      vec4 sCol[4];
+      bool sIn[4];
+      for (int i = 0; i < 4; i++) {
+        vec2 o = vec2(i == 1 || i == 3 ? 0.25 : -0.25, i > 1 ? 0.25 : -0.25);
+        vec3 v, c = vec3(0.0);
+        float a = 0.0;
+        sIn[i] = trace(rayFor(ndc + o * px), true, v, c, a);
+        sDir[i] = cubeDir(normalize(v));
+        sCol[i] = vec4(c, a);
+      }
+      col = vec3(0.0);
+      for (int i = 0; i < 4; i++) {
+        vec3 s = sCol[i].rgb;
+        if (!sIn[i]) {
+          int h = i == 0 ? 1 : i == 1 ? 0 : i == 2 ? 3 : 2;    // neighbour across
+          int w = i < 2 ? i + 2 : i - 2;                        // neighbour above or below
+          vec3 gx = sIn[h] ? vec3(2.0) : sDir[h] - sDir[i];
+          vec3 gy = sIn[w] ? vec3(2.0) : sDir[w] - sDir[i];
+          s += (1.0 - sCol[i].a) * textureCubeGradEXT(uSky, sDir[i], gx, gy).rgb * SKY_GAIN;
+        }
+        col += s * 0.25;
+      }
+    }
+  }
   gl_FragColor = vec4(col, 1.0);
 }
 `;
@@ -345,6 +383,7 @@ const uniforms = {
   // uProbe turns on the two extra rays that measure the sky's mip level per pixel; uRes is the drawing
   // buffer in device pixels, which is how far to offset them.
   uProbe: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) },
+  uEdgeAA: { value: 1 },   // four sub-pixel rays along the shadow edge and photon ring
   uSky: { value: null },
 };
 
@@ -368,21 +407,22 @@ composer.addPass(new OutputPass());
 
 // Pixel ratio, step size (fraction of r per step) and step cap for each quality level.
 const QUALITY = {
-  fast: { pr: () => 0.5, k: 0.12, steps: 220, probe: 0 },
-  balanced: { pr: () => 1, k: 0.08, steps: 360, probe: 0 },
-  /* Sharp supersamples. One ray per pixel is what makes sub-pixel detail near the photon ring sparkle
-     as the camera drifts: the capture test is a step function, so a pixel is either in the shadow or
-     out of it with nothing in between, and no amount of MSAA helps -- the scene is a single full-screen
-     quad, so there are no geometry edges for MSAA to find. (`antialias: false` on the renderer is
-     therefore not the cause, whatever it looks like.) The only cure is more rays, and raising the pixel
-     ratio is the cheapest way to get them. On a plain 1x display sharp used to do nothing at all; it
-     now renders at 1.5x and scales down, which is 2.25x the rays. Left off balanced on purpose: this is
-     a 360-step ray marcher and the cost is the square of the ratio.
+  fast: { pr: () => 0.5, k: 0.12, steps: 220, probe: 0, edgeAA: 0 },
+  balanced: { pr: () => 1, k: 0.08, steps: 360, probe: 0, edgeAA: 1 },
+  /* One ray per pixel is what makes sub-pixel detail near the photon ring sparkle: the capture test is
+     a step function, so a pixel is either in the shadow or out of it with nothing in between, and no
+     amount of MSAA helps -- the scene is a single full-screen quad, so there are no geometry edges for
+     MSAA to find. (`antialias: false` on the renderer is therefore not the cause, whatever it looks
+     like.) The only cure is more rays. `edgeAA` buys them just along the shadow edge and the ring (see
+     the shader), so balanced gets them too; fast stays at one ray.
+     Sharp also supersamples the whole frame: on a plain 1x display it renders at 1.5x and scales down,
+     which is 2.25x the rays. Left off balanced on purpose: this is a 360-step ray marcher and the cost
+     is the square of the ratio.
      `probe: 1` also turns on the two extra rays per pixel that measure the sky's mip level directly,
      which is what stops the grey rim at the shadow edge snapping about in 2x2 blocks. Same reasoning as
      the pixel ratio: it buys more rays (about 3x the integrator, though the probes skip the disk), so
      it belongs here and not on balanced. The shader explains the mechanism. */
-  sharp: { pr: () => Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2), k: 0.06, steps: 500, probe: 1 },
+  sharp: { pr: () => Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2), k: 0.06, steps: 500, probe: 1, edgeAA: 1 },
 };
 const state = { az: 0.6, el: 0.12, dist: 22, speed: 1, quality: 'balanced', gasTime: 0, lastInput: -1e9 };
 const DIST_MIN = 6, DIST_MAX = 60, EL_MAX = 1.45;
@@ -413,7 +453,8 @@ function resize() {
   uniforms.uStepK.value = q.k;
   uniforms.uMaxSteps.value = q.steps;
   uniforms.uProbe.value = q.probe;
-  // Device pixels, not CSS pixels: the probe rays step one pixel of the buffer being drawn.
+  uniforms.uEdgeAA.value = q.edgeAA;
+  // Device pixels, not CSS pixels: the probe and sub-pixel rays step one pixel of the buffer being drawn.
   uniforms.uRes.value.set(Math.max(1, Math.round(w * pr)), Math.max(1, Math.round(h * pr)));
 }
 window.addEventListener('resize', resize);

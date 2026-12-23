@@ -102,4 +102,42 @@ const step = kIn * Math.pow(R_IN, -1.5) * wrapSeconds * 2 ** -24;   // float32 h
 assert.ok(step < 1e-3, `at the wrap the angle resolves to only ${step.toExponential(2)} rad; shorten GAS_WRAP`);
 console.log(`gas wrap ok: ${turns} inner-edge turns, ${(wrapSeconds / 3600).toFixed(2)} h, continuous at r=${R_IN}, angle still resolved to ${step.toExponential(2)} rad`);
 
+// 5. The edge antialiasing finds the shadow edge without tracing: b = 1/sqrt(4/27 + 1/d^3) from a camera
+//    at distance d. That has to be where this integrator really splits, at every preset and distance,
+//    or the four extra rays go to the wrong pixels. --control uses the far-field 3*sqrt(3)/2 instead.
+assert.ok(src.includes('float off = length(cross(uCamPos, rd)) - inversesqrt(4.0 / 27.0 + 1.0 / (d * d * d));'), 'the shader no longer locates the shadow edge as this check expects');
+assert.ok(src.includes('off > -1.5 * pxB && off < 6.0 * pxB'),'the antialiased band has changed; re-derive check 5');
+const presets = [...src.matchAll(/(\w+): \{ pr: .*?, k: ([\d.]+), steps: (\d+), probe: \d, edgeAA: (\d)/g)]
+  .filter((m) => m[4] === '1').map((m) => ({ name: m[1], k: Number(m[2]), steps: Number(m[3]) }));
+assert.ok(presets.some((p) => p.name === 'balanced'), 'balanced, the default, no longer antialiases the edge');
+
+// A ray leaving a camera at distance d with a unit direction and impact parameter b.
+function capturedFrom(d, b, stepK, maxSteps) {
+  let px = d, py = 0, vx = -Math.sqrt(1 - (b / d) ** 2), vy = b / d;
+  const h2 = (px * vy - py * vx) ** 2, esc2 = Math.max(d * 1.2, 40) ** 2;
+  for (let i = 0; i < maxSteps; i++) {
+    const r2 = px * px + py * py, r = Math.sqrt(r2);
+    if (r < 1) return true;
+    if (r2 > esc2 && px * vx + py * vy > 0) return false;
+    const dt = Math.min(Math.max(stepK * r, 0.01), 4);
+    let a = (-1.5 * h2) / (r2 * r2 * r) * dt / 2;
+    vx += a * px; vy += a * py; px += vx * dt; py += vy * dt;
+    const q2 = px * px + py * py;
+    a = (-1.5 * h2) / (q2 * q2 * Math.sqrt(q2)) * dt / 2;
+    vx += a * px; vy += a * py;
+  }
+  return false;
+}
+for (const { name, k, steps } of presets) {
+  let worst = 0;
+  for (const d of [6, 22, 60]) {
+    let lo = 1.5, hi = 4;
+    for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (capturedFrom(d, mid, k, steps)) lo = mid; else hi = mid; }
+    const predicted = process.argv.includes('--control') ? (3 * Math.sqrt(3)) / 2 : 1 / Math.sqrt(4 / 27 + 1 / d ** 3);
+    worst = Math.max(worst, Math.abs(lo - predicted));
+  }
+  assert.ok(worst < 0.01, `${name}: the predicted shadow edge is ${worst.toFixed(4)} rs from where the integrator splits`);
+  console.log(`edge ok (${name}): predicted shadow edge within ${worst.toFixed(4)} rs of the integrator at camera distances 6, 22 and 60`);
+}
+
 console.log('blackhole physics-check: all passed');

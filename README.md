@@ -28,6 +28,7 @@ The look follows the well-known Schwarzschild ray-tracing approach: light rays a
 - The gas turns at Keplerian speed, so the inner rings lap the outer ones.
 - A real photograph of the Milky Way behind the hole (six cube-map faces), bent by the lensing like everything else.
 - Drag or use the arrow keys to orbit. Scroll, pinch or `+`/`-` to zoom. After 4 seconds without input the view drifts slowly around the hole.
+- Antialiased shadow edge and photon ring (Balanced and Sharp): four rays per pixel there, one everywhere else in Balanced.
 - A hamburger button opens the settings: **Gas disk** and **Doppler beaming** on/off, **Quality** (Fast, Balanced, Sharp), and sliders for **Distance** (6 to 60 rs), **Gas speed**, **Glow** and **Exposure**.
 - Reduced-motion support: with `prefers-reduced-motion`, the gas and the drift stop.
 - A plain message instead of a blank screen when WebGL is not available.
